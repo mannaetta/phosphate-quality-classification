@@ -15,6 +15,8 @@ Dépendances supplémentaires nécessaires : reportlab
 """
 
 import os
+import sqlite3
+from contextlib import closing
 import io
 import json
 import time
@@ -402,11 +404,44 @@ st.markdown(
 # ----------------------------------------------------------------------------
 # ÉTAT DE SESSION (historique, compteur d'échantillons, valeurs des sliders)
 # ----------------------------------------------------------------------------
-if "historique" not in st.session_state:
-    st.session_state.historique = []
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "historique.db")
 
-if "echantillon_counter" not in st.session_state:
-    st.session_state.echantillon_counter = 0
+
+def initialiser_db():
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS predictions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT NOT NULL, heure TEXT NOT NULL,
+            classe TEXT NOT NULL, confiance REAL NOT NULL,
+            echantillon TEXT UNIQUE
+        )""")
+
+
+def enregistrer_prediction(classe, confiance):
+    maintenant = datetime.now()
+    date_str = maintenant.strftime("%d/%m/%Y")
+    heure_str = maintenant.strftime("%H:%M")
+    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
+        cursor = conn.execute(
+            "INSERT INTO predictions (date, heure, classe, confiance) VALUES (?, ?, ?, ?)",
+            (date_str, heure_str, classe, round(confiance * 100, 1)),
+        )
+        echantillon_id = f"OCP-{maintenant:%Y%m%d}-{cursor.lastrowid:03d}"
+        conn.execute("UPDATE predictions SET echantillon = ? WHERE id = ?",
+                     (echantillon_id, cursor.lastrowid))
+    return echantillon_id, date_str, heure_str
+
+
+def charger_historique():
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        return pd.read_sql_query(
+            'SELECT date AS "Date", heure AS "Heure", classe AS "Classe", '
+            'confiance AS "Confiance (%)", echantillon AS "Échantillon" '
+            'FROM predictions ORDER BY id DESC LIMIT 10', conn
+        )
+
+
+initialiser_db()
 
 SLIDER_KEYS = {f: f"val_{f}" for f in FEATURES}
 for feature in FEATURES:
@@ -672,21 +707,8 @@ if lancer:
     confiance = float(probabilites[CLASS_ORDER.index(classe_predite)])
 
     # --- Identifiant d'échantillon et horodatage ----------------------------
-    st.session_state.echantillon_counter += 1
-    echantillon_id = generer_id_echantillon(st.session_state.echantillon_counter)
-    date_str = datetime.now().strftime("%d/%m/%Y")
-    heure_str = datetime.now().strftime("%H:%M")
+    echantillon_id, date_str, heure_str = enregistrer_prediction(classe_predite, confiance)
     timestamp_str = f"{date_str} {heure_str}"
-
-    # --- Historique (10 dernières prédictions) --------------------------------
-    st.session_state.historique.append({
-        "Date": date_str,
-        "Heure": heure_str,
-        "Classe": classe_predite,
-        "Confiance (%)": round(confiance * 100, 1),
-        "Échantillon": echantillon_id,
-    })
-    st.session_state.historique = st.session_state.historique[-10:]
 
     # --- Carte résultat principale ------------------------------------------
     st.markdown(
@@ -990,9 +1012,8 @@ st.write("")
 # HISTORIQUE DES 10 DERNIÈRES PRÉDICTIONS
 # ----------------------------------------------------------------------------
 st.markdown("#### 🕓 Historique des dernières prédictions")
-if st.session_state.historique:
-    colonnes_ordre = ["Date", "Heure", "Classe", "Confiance (%)", "Échantillon"]
-    df_hist = pd.DataFrame(st.session_state.historique[::-1])[colonnes_ordre]
+df_hist = charger_historique()
+if not df_hist.empty:
     st.dataframe(df_hist, use_container_width=True, hide_index=True)
 else:
     st.caption("Aucune prédiction enregistrée pour l'instant.")
