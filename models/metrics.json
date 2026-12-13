@@ -1,0 +1,6 @@
+{
+  "modele": "SVM",
+  "accuracy": 0.88,
+  "f1_score": 0.87509,
+  "nb_variables": 8
+}
